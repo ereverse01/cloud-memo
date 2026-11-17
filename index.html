@@ -251,6 +251,12 @@ body.tb-off #toolbar{display:none}
 .trow small{color:var(--faint);font-size:12px}
 .trow button{font-size:12.5px;padding:4px 8px;border-radius:5px;color:var(--muted)}
 .trow button:hover{background:var(--active)}
+.vhelp{color:var(--faint);font-size:13px;margin:0 0 8px}
+.vlist{max-height:30vh;overflow:auto;border:1px solid var(--line,rgba(128,128,128,.25));border-radius:8px;padding:4px}
+.vrow{cursor:pointer}.vrow.on{background:var(--active)}
+.vpv{margin-top:12px}.vbtns{display:flex;gap:8px;justify-content:flex-end;margin-bottom:8px;flex-wrap:wrap}
+.vbody{max-height:38vh;overflow:auto;border:1px solid var(--line,rgba(128,128,128,.25));border-radius:8px;padding:10px 14px;font-size:14px;line-height:1.6;word-break:break-word}
+.vbody img{max-width:100%;height:auto}
 .err{color:var(--danger);font-size:13px;min-height:18px}
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:300;background:#2f2f2f;color:#fff;border-radius:9px;padding:10px 14px;font-size:14px;display:flex;gap:14px;align-items:center;box-shadow:var(--shadow);max-width:calc(100vw - 32px)}
 #toast button{color:#7cc4ff;font-weight:600}
@@ -411,8 +417,13 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('cmemo-db', 1);
-      r.onupgradeneeded = () => { r.result.createObjectStore('notes', { keyPath: 'id' }); r.result.createObjectStore('kv'); };
+      const r = indexedDB.open('cmemo-db', 2);
+      r.onupgradeneeded = () => {
+        const d = r.result, has = s => d.objectStoreNames.contains(s);
+        if (!has('notes')) d.createObjectStore('notes', { keyPath: 'id' });
+        if (!has('kv')) d.createObjectStore('kv');
+        if (!has('vers')) d.createObjectStore('vers', { keyPath: 'k' });   // 이전 버전 (이 기기에만)
+      };
       r.onsuccess = () => { this.db = r.result; res(); };
       r.onerror = () => rej(r.error);
     });
@@ -432,6 +443,10 @@ const DB = {
   set(k, v) { return this.tx('kv', 'readwrite', st => { st.put(v, k) }) },
   clearNotes() { return this.tx('notes', 'readwrite', st => { st.clear() }) },
   del(id) { return this.tx('notes', 'readwrite', st => { st.delete(id) }) },
+  vers(id) { return this.tx('vers', 'readonly', st => st.getAll(IDBKeyRange.bound(id + '|', id + '|￿'))).then(r => r || []) },
+  verPut(v) { return this.tx('vers', 'readwrite', st => { st.put(v) }) },
+  verDel(keys) { return this.tx('vers', 'readwrite', st => { keys.forEach(k => st.delete(k)) }) },
+  verClear() { return this.tx('vers', 'readwrite', st => { st.clear() }) },
 };
 
 /* ---------- 상태 ---------- */
@@ -459,7 +474,38 @@ const pend = new Map(); let pT;
 function persist(n) { pend.set(n.id, n); clearTimeout(pT); pT = setTimeout(flushPersist, 250); }
 function flushPersist() { clearTimeout(pT); if (!pend.size) return; const list = [...pend.values()]; pend.clear(); DB.putMany(list).catch(e => console.warn('저장 실패', e)); }
 let bc = null; try { bc = new BroadcastChannel('cmemo-tabs') } catch (e) {}
+/* ---------- 이전 버전 (이 기기에만 · 페이지마다 최근 30개) ----------
+   글을 고치면 5분에 한 번 고치기 전 내용을 남기고, 한꺼번에 많이 지우면(잘라내기 등) 바로 남김.
+   다른 기기에서 바뀐 내용이 들어올 때도 바뀌기 전 내용을 남김. */
+const VER_GAP = 5 * 60 * 1000, VER_MAX = 30, VER_MAX_BIG = 8;
+const verPrev = new Map(), verT = new Map();
+const verLen = h => (h || '').replace(/<img[^>]*>/gi, '##########').replace(/<[^>]+>/g, '').length;
+const verEmpty = h => !h || !verLen(h) && !/<img/i.test(h);
+function verKeep(n, oldC, force) {
+  if (!n || n.deleted === 2 || verEmpty(oldC)) return;
+  const now = Date.now();
+  if (!force && now - (verT.get(n.id) || 0) < VER_GAP) return;
+  verT.set(n.id, now);
+  DB.vers(n.id).then(list => {
+    list.sort((a, b) => a.ts - b.ts);
+    if (list.length && list[list.length - 1].c === oldC) return;
+    const v = { k: n.id + '|' + String(now).padStart(15, '0'), id: n.id, ts: now, title: n.title || '', c: oldC };
+    list.push(v);
+    const max = oldC.length > 1e6 ? VER_MAX_BIG : VER_MAX;
+    return DB.verPut(v).then(() => list.length > max && DB.verDel(list.slice(0, list.length - max).map(x => x.k)));
+  }).catch(e => console.warn('이전 버전 저장 실패', e));
+}
+function verTrack(n) {
+  const prev = verPrev.get(n.id);
+  if (prev !== undefined && prev !== n.content) {
+    const a = verLen(prev), b = verLen(n.content);
+    verKeep(n, prev, a - b >= 30 || (a >= 20 && b < a * 0.6));
+  }
+  verPrev.set(n.id, n.content);
+}
+
 function touch(n) {
+  verTrack(n);
   n.updated = Math.max(Date.now(), (n.updated || 0) + 1);
   n._dirty = true;
   persist(n);
@@ -633,7 +679,7 @@ async function onUser(u) {
   const owner = (await DB.get('owner')) || '';
   if (owner && owner !== u.uid) {
     // 이 기기에 다른 계정의 메모가 남아 있으면 비우고 새 계정 것을 받음
-    S.notes.clear(); await DB.clearNotes(); S.since = 0; DB.set('since', 0); S.cur = null; renderSide(); showEmpty('메모를 불러오는 중…');
+    S.notes.clear(); await DB.clearNotes(); await DB.verClear(); verPrev.clear(); verT.clear(); S.since = 0; DB.set('since', 0); S.cur = null; renderSide(); showEmpty('메모를 불러오는 중…');
   } else if (!owner) {
     for (const n of [...S.notes.values()]) {   // 로그인 전 이 기기에서 쓴 메모 올리기 (손대지 않은 '시작하기'는 빼고)
       if (n.title === '시작하기' && n.content === WELCOME) { S.notes.delete(n.id); DB.del(n.id); if (S.cur === n) S.cur = null; continue; }
@@ -654,7 +700,9 @@ function applyRemote(list) {
     const l = get(r.id);
     if (l && r.updated < l.updated) { if (!l._dirty) { l._dirty = true; persist(l); } continue; }
     if (l && r.updated === l.updated) { if (l._dirty) { l._dirty = false; persist(l); } continue; }
+    if (l && r.content !== undefined && r.content !== l.content) verKeep(l, l.content, true);
     if (l) Object.assign(l, r, { _dirty: false }); else S.notes.set(r.id, Object.assign({}, r, { _dirty: false }));
+    verPrev.set(r.id, get(r.id).content);
     persist(get(r.id));
     side = true;
     if (S.cur && S.cur.id === r.id) curChanged = true;
@@ -881,6 +929,7 @@ function renderPage(keepScroll) {
   $('#btnStar').hidden = false; $('#btnMore').hidden = false; $('#btnTb').hidden = false;
   $('#picon').textContent = n.icon || ''; $('#picon').hidden = !n.icon; $('#addIcon').hidden = !!n.icon;
   if (titleEl.textContent !== n.title) titleEl.textContent = n.title || ''; titleEl.classList.toggle('long', (n.title || '').length > 40);
+  if (!verPrev.has(n.id)) verPrev.set(n.id, n.content);
   editor.innerHTML = n.content || '<p><br></p>'; liteImgs(editor);
   S.edDirty = false; $('#banner').hidden = true;
   fixNewlines(editor); normalize(); refreshPageLinks(); renderMeta(); renderKids(); renderCrumbs();
@@ -1975,6 +2024,7 @@ function pageMenu(n, rect) {
     ...((n.title || '').length > 30 ? [{ icon: '⤵', label: '긴 제목을 본문으로 옮기기', run: () => titleIntoBody(n) }] : []),
     ...(window.chrome && window.chrome.webview ? [{ icon: '🗗', label: '새 창으로 열기', run: () => openInNewWindow(n) }] : []),
     ...(S.cur && S.cur.id === n.id ? [{ icon: '🖨', label: '인쇄 · PDF로 저장', run: () => { flushEditor(); setTimeout(() => print(), 50); } }] : []),
+    { icon: '🕘', label: '이전 버전 보기 · 되돌리기', run: () => openVersions(n) },
     '-',
     { icon: '🗑', label: '휴지통으로 옮기기', danger: true, run: () => trashPage(n) },
   ]);
@@ -2097,8 +2147,51 @@ function openTrash() {
   });
 }
 function purge(n) {
-  for (const x of [n, ...descendants(n.id)]) { if (x.deleted === 2) continue; Object.assign(x, { deleted: 2, content: '', title: '', icon: '', pinned: false }); touch(x); }
+  for (const x of [n, ...descendants(n.id)]) {
+    if (x.deleted === 2) continue; Object.assign(x, { deleted: 2, content: '', title: '', icon: '', pinned: false }); touch(x);
+    DB.vers(x.id).then(l => l.length && DB.verDel(l.map(v => v.k))).catch(() => {});
+  }
   renderSide();
+}
+
+/* ---------- 이전 버전 창 ---------- */
+async function openVersions(n) {
+  flushEditor();
+  const list = (await DB.vers(n.id).catch(() => [])).sort((a, b) => b.ts - a.ts);
+  const when = t => new Date(t).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const peek = h => { const t = plain({ id: '', updated: NaN, content: h }); return t.length > 70 ? t.slice(0, 70) + '…' : t; };
+  const back = modal(`🕘 이전 버전 — ${n.title || '제목 없음'}`, `<div class="modal-b vers">
+    ${list.length ? `<p class="vhelp">이 기기에 남은 내용이에요. 고르면 아래에 미리 보여요.</p><div class="vlist">${list.map((v, i) => `<div class="trow vrow" data-i="${i}"><span class="tt">${when(v.ts)}<br><small>${verLen(v.c).toLocaleString()}자 · ${esc(peek(v.c)) || '(사진만)'}</small></span></div>`).join('')}</div>
+    <div class="vpv" hidden><div class="vbtns"><button class="btn" data-a="copy">글자만 복사</button><button class="btn primary" data-a="restore">이 버전으로 되돌리기</button></div><div class="vbody"></div></div>`
+    : '<p style="color:var(--faint);font-size:14px">아직 남은 이전 버전이 없어요.<br>이제부터 고치면 5분마다, 그리고 한꺼번에 많이 지우면 바로 이 기기에 남겨 둬요.</p>'}
+  </div>`);
+  let sel = null;
+  back.addEventListener('click', async e => {
+    const row = e.target.closest('.vrow');
+    if (row) {
+      sel = list[+row.dataset.i];
+      $$('.vrow', back).forEach(r => r.classList.toggle('on', r === row));
+      const pv = $('.vpv', back); pv.hidden = false;
+      $('.vbody', back).innerHTML = sel.c; liteImgs($('.vbody', back));
+      $('.vbody', back).scrollTop = 0; pv.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const a = e.target.closest('[data-a]')?.dataset.a; if (!a || !sel) return;
+    if (a === 'copy') {
+      try { await navigator.clipboard.writeText($('.vbody', back).innerText); toast('글자를 복사했어요 — 원하는 곳에 붙여넣기(Ctrl+V) 하세요'); }
+      catch (err) { toast('복사하지 못했어요'); }
+    }
+    if (a === 'restore') {
+      if (!confirm(`${when(sel.ts)} 내용으로 되돌릴까요?\n지금 내용도 이전 버전에 남겨 두니까 다시 돌아올 수 있어요.`)) return;
+      flushEditor();
+      const before = n.content;
+      verT.set(n.id, 0);   // 지금 내용도 이전 버전에 남기기
+      n.content = sel.c; touch(n);
+      closeModal();
+      if (S.cur && S.cur.id === n.id) renderPage(true); else openPage(n.id);
+      toast('이전 버전으로 되돌렸어요', '취소', () => { flushEditor(); n.content = before; touch(n); if (S.cur && S.cur.id === n.id) renderPage(true); });
+    }
+  });
 }
 
 /* ---------- 설정 ---------- */
@@ -2175,6 +2268,7 @@ async function logout() {
   stopListen();
   S.user = null; S.notes.clear(); S.cur = null; S.since = 0;
   await DB.clearNotes(); await DB.set('since', 0); await DB.set('owner', '');
+  await DB.verClear(); verPrev.clear(); verT.clear();
   closeModal(); renderSide(); showEmpty('');
   await FB.signOut(CL.auth);
 }
