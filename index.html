@@ -1811,7 +1811,45 @@ $('#below').addEventListener('click', () => {
 });
 
 /* ---------- 붙여넣기 / 끌어놓기 ---------- */
-function sanitize(html) {
+// 할 일 목록을 붙여넣을 때 체크박스는 빼고 글자 줄(p)만 남김. 목록 줄 안에 붙일 때(inLi)는 다른 목록·글머리표도 같이
+function plainLists(box, inLi) {
+  const isList = x => x.nodeType === 1 && /^(UL|OL)$/.test(x.tagName);
+  const linesOf = list => {
+    const out = [];
+    const take = node => {
+      let p = null;
+      for (const c of [...node.childNodes]) {
+        if (isList(c) || (c.nodeType === 1 && /^(P|DIV|LI)$/.test(c.tagName))) { p = null; take(c); continue; }
+        if (c.nodeName === 'BR') { p = null; continue; }
+        if (!p && c.nodeType === 3 && !c.data.trim()) continue;
+        if (!p) { p = document.createElement('p'); out.push(p); }
+        p.append(c);
+      }
+    };
+    take(list);
+    return out;
+  };
+  for (const l of [...box.querySelectorAll(inLi ? 'ul,ol,li' : 'ul.todo,li')]) {
+    if (!box.contains(l)) continue;
+    if (l.tagName === 'LI' && l.parentElement && isList(l.parentElement)) continue;
+    l.replaceWith(...linesOf(l));
+  }
+  if (inLi) box.querySelectorAll('p.bl').forEach(p => { p.removeAttribute('class'); p.removeAttribute('data-lv'); });
+}
+function pasteHTML(html) {
+  const inLi = !!closestIn('li');
+  let had = false;
+  const out = document.createElement('div');
+  out.innerHTML = sanitize(html, box => { had = !!box.querySelector('li, p.bl'); plainLists(box, inLi); });
+  const kids = [...out.childNodes].filter(x => x.nodeType === 1 || (x.nodeType === 3 && x.data.trim()));
+  if (!had || !kids.length || !kids.every(x => x.nodeName === 'P' && !x.className) || (kids.length > 1 && !inLi)) { exec('insertHTML', out.innerHTML); return; }
+  // 목록 줄 안에서는 한 줄에 한 항목씩, 지금 목록의 모양 그대로 이어 씀
+  kids.filter(x => x.textContent.trim() || x.querySelector('img')).forEach((x, i) => {
+    if (i) { exec('insertParagraph'); const li = closestIn('li'); if (li) li.removeAttribute('data-checked'); }
+    exec('insertHTML', x.innerHTML);
+  });
+}
+function sanitize(html, before) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const out = document.createElement('div');
   const MAP = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's', A: 'a', H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3', UL: 'ul', OL: 'ol', LI: 'li', BLOCKQUOTE: 'blockquote', PRE: 'pre', CODE: 'code', IMG: 'img', HR: 'hr', TABLE: 'table', TBODY: 'tbody', THEAD: 'tbody', TR: 'tr', TD: 'td', TH: 'td', P: 'p', DIV: 'p', BR: 'br', MARK: 'mark', DETAILS: 'details', SUMMARY: 'summary' };
@@ -1843,6 +1881,7 @@ function sanitize(html) {
     }
   };
   walk(doc.body, out);
+  if (before) before(out);
   flattenBullets(out);
   return out.innerHTML;
 }
@@ -1859,7 +1898,7 @@ editor.addEventListener('paste', e => {
     return;
   }
   e.preventDefault();
-  if (html) { exec('insertHTML', sanitize(html)); return; }
+  if (html) { pasteHTML(html); return; }
   const lines = text.replace(/\r/g, '').split('\n');
   if (lines.length === 1) exec('insertText', text);
   else exec('insertHTML', lines.map(l => `<p>${esc(l) || '<br>'}</p>`).join(''));
