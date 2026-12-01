@@ -1583,6 +1583,20 @@ function outdentLi(li) {
   if (!list.children.length) list.remove();
   editor.focus(); setCaretOffset(li, off); markChanged();
 }
+function isBlankLi(li) { return ownText(li).replace(/[​﻿\s]/g, '') === '' && !li.querySelector('img,table,hr,details,pre'); }
+function exitList(li) {
+  const list = li.parentElement, p = document.createElement('p'); p.innerHTML = '<br>';
+  const tail = list.cloneNode(false); // 아래에 이어지던 줄들
+  for (const c of [...li.children]) if (/^(UL|OL)$/.test(c.tagName)) tail.append(...c.children);
+  while (li.nextSibling) tail.append(li.nextSibling);
+  list.after(p);
+  if (tail.children.length) {
+    if (list.tagName === 'OL') tail.start = (list.start || 1) + [...list.children].indexOf(li);
+    p.after(tail);
+  }
+  li.remove(); if (!list.children.length) list.remove();
+  editor.focus({ preventScroll: true }); placeCaret(p, false); ensureTrailingP(); markChanged();
+}
 editor.addEventListener('beforeinput', e => {
   if (e.inputType !== 'insertParagraph') return;
   // 빈 글머리표 줄에서 Enter → 한 칸 밖으로, 맨 바깥이면 보통 줄로
@@ -1590,7 +1604,11 @@ editor.addEventListener('beforeinput', e => {
   if (bp && !closestIn('summary,td') && bp.textContent.replace(/\u200b/g, '') === '' && !bp.querySelector('img')) {
     e.preventDefault(); if (blLv(bp)) indentBl(bp, -1); else { unBullet(bp); markChanged(); } return;
   }
-  const li = closestIn('li'); if (!li || closestIn('pre,td,summary')) return;
+  const li = closestIn('li'); if (!li) return;
+  // 맨 바깥 목록의 빈 줄(체크박스·번호)에서 Enter → 네모 없는 보통 줄로
+  const inner = closestIn('pre,td,summary');
+  if (!(inner && li.contains(inner)) && isBlankLi(li) && li.parentElement.parentElement.tagName !== 'LI') { e.preventDefault(); exitList(li); return; }
+  if (inner) return;
   const nested = li.parentElement.parentElement && li.parentElement.parentElement.tagName === 'LI';
   // 빈 설명 줄에서 Enter → 한 칸 밖으로 (다시 체크 항목)
   if (nested && ownText(li) === '' && !li.querySelector('img')) { e.preventDefault(); outdentLi(li); return; }
