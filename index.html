@@ -1597,6 +1597,14 @@ function exitList(li) {
   li.remove(); if (!list.children.length) list.remove();
   editor.focus({ preventScroll: true }); placeCaret(p, false); ensureTrailingP(); markChanged();
 }
+// 할 일 줄의 글자를 다 지우면 네모도 없앰 (체크 여부 상관없이, 설명 줄이 달린 항목은 그대로)
+function dropEmptyTodo() {
+  const li = closestIn('li'); if (!li) return;
+  const list = li.parentElement;
+  if (!list.matches('ul.todo') || list.parentElement.tagName === 'LI' || !isBlankLi(li) || li.querySelector(':scope > ul, :scope > ol')) return;
+  exitList(li);
+}
+editor.addEventListener('compositionend', () => setTimeout(() => { if (!S.composing) dropEmptyTodo(); }));
 editor.addEventListener('beforeinput', e => {
   if (e.inputType !== 'insertParagraph') return;
   // 빈 글머리표 줄에서 Enter → 한 칸 밖으로, 맨 바깥이면 보통 줄로
@@ -1691,6 +1699,7 @@ function fixNewlines(root) {
 editor.addEventListener('input', e => {
   if (!e.isComposing && fixNewlines(/^insertFrom/.test(e.inputType) ? editor : (topBlock() || editor))) markChanged();
   if (!e.isComposing && /^(delete|insertFrom)/.test(e.inputType) && fixBareToggles()) markChanged();
+  if (!e.isComposing && /^delete/.test(e.inputType)) dropEmptyTodo();
   // 맨 위에 떠 있는 글자는 문단으로 감싸기
   if ([...editor.childNodes].some(n => n.nodeType === 3 && n.data.trim())) exec('formatBlock', '<p>');
   if (!editor.firstElementChild) editor.innerHTML = '<p><br></p>';
