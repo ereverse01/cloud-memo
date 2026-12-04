@@ -1480,11 +1480,11 @@ function pickImage() { $('#fileImg').click(); }
 
 /* ---------- 블록 메뉴 ( / ) ---------- */
 const BLOCKS = [
+  { label: '할 일 목록', desc: '체크박스로 할 일 관리', icon: '☑', kw: 'todo check 체크 할일 투두', run: () => listCmd('todo') },
   { label: '텍스트', desc: '일반 글', icon: 'Aa', kw: 'text p 본문 글', run: () => { const h = closestIn('h1,h2,h3,blockquote,pre'); if (h) toP(h); const bp = closestIn('p.bl'); if (bp) { unBullet(bp); markChanged(); } const li = closestIn('li'); if (li) exec(li.parentElement.tagName === 'OL' ? 'insertOrderedList' : 'insertUnorderedList'); } },
   { label: '제목 1', desc: '큰 제목', icon: 'H1', kw: 'h1 heading 제목 큰', run: () => fmtBlock('H1') },
   { label: '제목 2', desc: '중간 제목', icon: 'H2', kw: 'h2 heading 제목 중간', run: () => fmtBlock('H2') },
   { label: '제목 3', desc: '작은 제목', icon: 'H3', kw: 'h3 heading 제목 작은', run: () => fmtBlock('H3') },
-  { label: '할 일 목록', desc: '체크박스로 할 일 관리', icon: '☑', kw: 'todo check 체크 할일 투두', run: () => listCmd('todo') },
   { label: '글머리 기호 목록', desc: '• 목록', icon: '•', kw: 'bullet list ul 목록 리스트', run: () => listCmd('ul') },
   { label: '번호 목록', desc: '1. 2. 3.', icon: '1.', kw: 'number list ol 번호 숫자 목록', run: () => listCmd('ol') },
   { label: '토글', desc: '접었다 펼치는 내용', icon: '▸', kw: 'toggle details 토글 접기', run: () => insertBlockHTML('<details open><summary>토글</summary><p><br></p></details>', 'summary') },
