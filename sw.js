@@ -1,5 +1,5 @@
 // 구름 메모장 — 오프라인에서도 열리도록 앱 파일을 저장해 둡니다.
-const CACHE = 'cmemo-v9';
+const CACHE = 'cmemo-v10';
 const ASSETS = ['./', './index.html', './fb.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png', './stickers/s1.png', './stickers/s2.png', './stickers/s3.png', './stickers/s4.png', './stickers/s5.png'];
 
 self.addEventListener('install', e => {
