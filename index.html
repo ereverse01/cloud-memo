@@ -1340,6 +1340,21 @@ function restoreSel() {
     else placeCaret(editor.lastElementChild || editor, true);
   }
 }
+// 한글 조합 중(예: "/할일" 치고 메뉴를 누름)에 줄을 바꿔 버리면 조합 중인 글자의 자리가 사라져서,
+// 이어서 치는 글자가 앞 줄(제목·머리말)의 글자를 지워 버림 → 블록을 바꾸기 전에 조합부터 끝냄
+function endComposition() {
+  if (!S.composing || document.activeElement !== editor) return;
+  const s = getSelection(), r = s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
+  editor.blur(); editor.focus({ preventScroll: true });
+  if (r && editor.contains(r.startContainer)) { s.removeAllRanges(); s.addRange(r); }
+  S.composing = false;
+}
+// el 안에서 글자 수 off 번째 자리 → [노드, 위치]
+function pointAt(el, off) {
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, last = null;
+  while ((n = w.nextNode())) { last = n; if (off <= n.data.length) return [n, off]; off -= n.data.length; }
+  return last ? [last, last.data.length] : [el, 0];
+}
 function textBefore(el) {
   const s = getSelection(); if (!s.rangeCount) return '';
   const r = document.createRange(); r.selectNodeContents(el); r.setEnd(s.anchorNode, s.anchorOffset);
@@ -1755,12 +1770,18 @@ function pickBlock(i) {
   const m = S.menu; if (!m) return;
   const it = m.list[i]; closePop();
   if (!it) return;
+  endComposition();
   restoreSel();
   if (m.slash) {
-    const s = getSelection();
+    // 지금 커서가 있는 줄 안에서만 "/검색어"를 지움 (조합이 끝나며 글자 노드가 바뀌어도, 다른 줄은 건드리지 않게)
+    const s = getSelection(), cb = topBlock();
     try {
-      const r = document.createRange(); r.setStart(m.slash.node, m.slash.off); r.setEnd(s.anchorNode, s.anchorOffset);
-      r.deleteContents(); s.removeAllRanges(); s.addRange(r);
+      const r = document.createRange();
+      if (m.slash.node.isConnected && cb && cb.contains(m.slash.node)) { r.setStart(m.slash.node, m.slash.off); r.setEnd(s.anchorNode, s.anchorOffset); }
+      else if (cb) { const tb = textBefore(cb), at = tb.lastIndexOf('/'); if (at < 0) throw 0; r.setStart(...pointAt(cb, at)); r.setEnd(...pointAt(cb, tb.length)); }
+      else throw 0;
+      if (!r.collapsed) r.deleteContents();
+      r.collapse(true); s.removeAllRanges(); s.addRange(r);
     } catch (e) {}
     const b = topBlock();
     if (b && b.textContent === '' && !b.querySelector('img,br')) { b.innerHTML = '<br>'; placeCaret(b, false); }
@@ -2199,6 +2220,7 @@ tb.addEventListener('click', e => {
   const b = e.target.closest('button[data-cmd]'); if (!b || !S.cur) return;
   const c = b.dataset.cmd;
   if (selInTitle() && !getSelection().isCollapsed && c !== 'undo' && c !== 'redo') { titleFormatHint(); return; }
+  endComposition();
   restoreSel();
   const simple = { bold: 'bold', italic: 'italic', underline: 'underline', strike: 'strikeThrough', undo: 'undo', redo: 'redo' };
   if (simple[c]) exec(simple[c]);
