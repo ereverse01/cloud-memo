@@ -1453,9 +1453,22 @@ function fmtBlock(tag, cls) {
   if (cur && cur.tagName === tag && (cur.className || '') === (cls || '')) { toP(cur); return; }
   if (cur && cur.tagName === 'BLOCKQUOTE' && tag === 'BLOCKQUOTE') { cur.className = cls || ''; markChanged(); return; }
   if (cur && cur.tagName === 'BLOCKQUOTE') { exec('outdent'); }
+  // 할 일·번호 목록 안이면 목록 줄을 먼저 풀어야 머리말(체크박스·번호)이 남지 않음
+  const blp = closestIn('p.bl'); if (blp) unBullet(blp);
+  const li = closestIn('li');
+  if (li && !li.closest('td')) {
+    for (let i = 0; i < 6; i++) {
+      const it = closestIn('li'); if (!it) break;
+      exec(it.parentElement.tagName === 'OL' ? 'insertOrderedList' : 'insertUnorderedList');
+    }
+  }
   exec('formatBlock', `<${tag}>`);
   const el = closestIn(tag.toLowerCase());
-  if (el) { el.className = cls || ''; if (!el.className) el.removeAttribute('class'); }
+  if (el) {
+    el.className = cls || ''; if (!el.className) el.removeAttribute('class');
+    // 목록을 풀 때 브라우저가 남기는 빈 <br> 줄 정리
+    if (li && el.parentElement === editor && el.nextSibling && el.nextSibling.nodeName === 'BR') el.nextSibling.remove();
+  }
   markChanged();
 }
 /* ---------- 글머리표: 목록 구조 없이 한 줄씩 (p.bl + data-lv 들여쓰기) ---------- */
@@ -1875,6 +1888,18 @@ editor.addEventListener('beforeinput', e => {
     const n = document.createElement('li'); n.innerHTML = '<br>'; li.after(n); placeCaret(n, false); markChanged();
   }
 });
+// 위 줄(a) 끝에 아랫줄(b)을 이어 붙임. 위 줄이 비었으면 위 줄만 지움
+const MERGE_BLK = 'p,h1,h2,h3';
+const blankBlk = el => !el.textContent.replace(/​/g, '') && !el.querySelector('img');
+function mergeBlocks(a, b) {
+  if (blankBlk(a)) { a.remove(); placeCaret(b, false); markChanged(); return; }
+  const off = a.textContent.length;
+  if (!blankBlk(b)) {
+    while (a.lastChild && a.lastChild.nodeName === 'BR') a.lastChild.remove();
+    a.append(...b.childNodes);
+  }
+  b.remove(); setCaretOffset(a, off); markChanged();
+}
 // 토글 지우기 (휴대폰 자판은 Backspace keydown 이 안 올 때가 있어서 beforeinput 에서 처리)
 function unwrapToggle(d) {
   const sum = d.querySelector(':scope > summary'), p = document.createElement('p');
@@ -1886,6 +1911,16 @@ editor.addEventListener('beforeinput', e => {
   if (!/^delete/.test(e.inputType)) return;
   const s = getSelection(); if (!s.rangeCount) return;
   if (s.isCollapsed) {
+    // 제목과 보통 줄처럼 모양이 다른 두 줄을 Delete·Backspace 로 이을 때, 브라우저가 줄을 제목 안에 끼워 넣어
+    // 아랫줄이 안 올라오고 커서만 내려가던 문제 → 직접 이어 붙임
+    if (!e.isComposing && /^delete(Content|Word)(Forward|Backward)$/.test(e.inputType)) {
+      const fwd = /Forward$/.test(e.inputType), cur = topBlock();
+      const a = cur && (fwd ? cur : cur.previousElementSibling), b = cur && (fwd ? cur.nextElementSibling : cur);
+      if (a && b && a.matches(MERGE_BLK) && b.matches(MERGE_BLK) && (a.tagName !== b.tagName || a.className !== b.className)
+          && !closestIn('summary,td,li') && (fwd ? caretAtEnd(a) : caretAtStart(b) && !b.classList.contains('bl'))) {
+        e.preventDefault(); mergeBlocks(a, b); return;
+      }
+    }
     if (e.inputType !== 'deleteContentBackward') return;
     // 글머리표 줄 맨 앞에서 지우기 → 글머리표만 없앰 (글자·줄은 그대로)
     const bp = closestIn('p.bl');
