@@ -1365,7 +1365,7 @@ function caretAtEnd(el) {
   const r = document.createRange(); r.selectNodeContents(el); r.setStart(s.anchorNode, s.anchorOffset);
   return r.toString().replace(/\u200b/g, '') === '' && !r.cloneContents().querySelector?.('img,table,hr');
 }
-function caretAtStart(el) { const s = getSelection(); return s.isCollapsed && textBefore(el) === '' ; }
+function caretAtStart(el) { const s = getSelection(); return s.isCollapsed && textBefore(el).replace(/​/g, '') === ''; }
 function caretRect() {
   const s = getSelection(); if (!s.rangeCount) return editor.getBoundingClientRect();
   const r = s.getRangeAt(0).cloneRange(); const rs = r.getClientRects();
@@ -1376,7 +1376,10 @@ document.addEventListener('selectionchange', () => {
   const s = getSelection();
   if (s.rangeCount && editor.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange();
   // 글자마다 도구 모음 상태를 계산하면 타이핑이 무거워져서, 잠깐 멈췄을 때 한 번만
-  clearTimeout(selT); selT = setTimeout(() => { updatePlaceholder(); rememberSpot(); if (!document.body.classList.contains('tb-off')) updateToolbarState(); }, 120);
+  clearTimeout(selT); selT = setTimeout(() => {
+    // 커서가 떠난 자리의 보이지 않는 글자 정리 (커서가 있는 글자 조각은 그대로 둠: 이어서 칠 글자의 글꼴·크기용)
+    if (!S.composing && document.activeElement === editor && getSelection().isCollapsed && cleanZw(editor)) markChanged();
+    updatePlaceholder(); rememberSpot(); if (!document.body.classList.contains('tb-off')) updateToolbarState(); }, 120);
 });
 let selT;
 let phEl = null;
@@ -1425,9 +1428,50 @@ function ensureTrailingP() {
 function normalize() {
   if (!editor.firstChild) editor.innerHTML = '<p><br></p>';
   fixHugeSizes(editor);
+  cleanZw(editor);
   fixBareToggles();
   flattenBullets(editor);
   ensureTrailingP();
+}
+// 보이지 않는 글자(​, 커서만 두고 글꼴·크기를 바꾸면 생김) 청소.
+// 빈 줄에 쌓이면 Delete 를 눌러도 이 글자만 하나씩 지워져 줄이 안 올라가고, 빈 줄이 두 줄 높이가 되기도 함
+function cleanZw(root) {
+  const s = getSelection(), keep = new Set([s.anchorNode, s.focusNode]);
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), hits = [];
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (!n.data.includes('​') || keep.has(n) || n.parentElement.closest('pre,summary,code')) continue;
+    hits.push(n);
+  }
+  const touched = new Set(hits.map(n => blockOf(n)).filter(b => b !== editor));
+  for (const n of hits) {
+    n.data = n.data.replace(/​/g, '');
+    if (n.data) continue;
+    let p = n.parentElement; n.remove();
+    while (p && p !== editor && p.tagName === 'SPAN' && !p.childNodes.length) { const q = p.parentElement; p.remove(); p = q; }
+  }
+  for (const b of touched) {
+    // 글자가 하나도 안 남은 줄은 <br> 하나만 둔 빈 줄로 (<br> 이 여러 개면 두세 줄 높이가 됨)
+    if (b.isConnected && /^(P|H1|H2|H3|LI)$/.test(b.tagName) && !b.textContent && !b.querySelector('img,ul,ol,table,hr,input')) b.innerHTML = '<br>';
+  }
+  return hits.length;
+}
+// Delete·Backspace 바로 옆의 보이지 않는 글자를 먼저 치워서, 한 번 누르면 보이는 글자(또는 줄 바꿈)가 지워지게
+function eatZw(fwd) {
+  const s = getSelection(); if (!s.rangeCount || !s.isCollapsed) return;
+  const n = s.anchorNode; if (!n || n.nodeType !== 3) return;
+  const w = document.createTreeWalker(blockOf(n), NodeFilter.SHOW_TEXT); w.currentNode = n;
+  let cur = n, pos = s.anchorOffset;
+  while (cur) {
+    if (fwd) {
+      while (cur.data[pos] === '​') cur.deleteData(pos, 1);
+      if (pos < cur.data.length) return;
+      cur = w.nextNode(); pos = 0;
+    } else {
+      while (pos > 0 && cur.data[pos - 1] === '​') { cur.deleteData(pos - 1, 1); pos--; }
+      if (pos > 0) return;
+      cur = w.previousNode(); pos = cur ? cur.data.length : 0;
+    }
+  }
 }
 // 제목(summary)이 사라진 토글은 브라우저가 "세부 정보"로 띄워 지울 수도 없음 → 안쪽 내용만 남기고 풂
 function fixBareToggles() {
@@ -1914,9 +1958,12 @@ editor.addEventListener('beforeinput', e => {
     // 제목과 보통 줄처럼 모양이 다른 두 줄을 Delete·Backspace 로 이을 때, 브라우저가 줄을 제목 안에 끼워 넣어
     // 아랫줄이 안 올라오고 커서만 내려가던 문제 → 직접 이어 붙임
     if (!e.isComposing && /^delete(Content|Word)(Forward|Backward)$/.test(e.inputType)) {
-      const fwd = /Forward$/.test(e.inputType), cur = topBlock();
+      const fwd = /Forward$/.test(e.inputType);
+      eatZw(fwd);
+      const cur = topBlock();
       const a = cur && (fwd ? cur : cur.previousElementSibling), b = cur && (fwd ? cur.nextElementSibling : cur);
-      if (a && b && a.matches(MERGE_BLK) && b.matches(MERGE_BLK) && (a.tagName !== b.tagName || a.className !== b.className)
+      // 모양이 다른 두 줄, 또는 한쪽이 빈 줄(보이지 않는 글자만 든 줄 포함)이면 직접 처리
+      if (a && b && a.matches(MERGE_BLK) && b.matches(MERGE_BLK) && (a.tagName !== b.tagName || a.className !== b.className || blankBlk(a) || blankBlk(b))
           && !closestIn('summary,td,li') && (fwd ? caretAtEnd(a) : caretAtStart(b) && !b.classList.contains('bl'))) {
         e.preventDefault(); mergeBlocks(a, b); return;
       }
