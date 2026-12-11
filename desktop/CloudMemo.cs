@@ -367,12 +367,14 @@ class MemoForm : Form
             {
                 if (navTries > 1 || restarts > 0) Program.LogError(new Exception("ready after " + navTries + " loads, " + restarts + " restarts"));
                 pageReady = true; navTries = 0; restarts = 0; SendPin();
+                try { web.CoreWebView2.PostWebMessageAsString("caps:copyimgs"); } catch { }
             }
             else if (m == "zoom:+") web.ZoomFactor = Math.Min(5, Math.Round(web.ZoomFactor * 1.1, 2));
             else if (m == "zoom:-") web.ZoomFactor = Math.Max(0.25, Math.Round(web.ZoomFactor / 1.1, 2));
             else if (m == "zoom:0") web.ZoomFactor = 1;
             else if (m.StartsWith("newwin:")) MemoApp.Current.OpenNew(m.Substring(7));
             else if (m.StartsWith("open:")) OpenFile(m.Substring(5));
+            else if (m.StartsWith("copyimgs:")) CopyImages(m.Substring(9));
         };
         // 보고 있는 페이지(주소의 #아이디)와 확대 비율이 바뀌면 창 목록 저장
         core.SourceChanged += delegate
@@ -423,6 +425,45 @@ class MemoForm : Form
         if (!(uri.StartsWith("http://") || uri.StartsWith("https://") || uri.StartsWith("mailto:"))) return;
         try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { }
     }
+
+    // 사진 여러 장 복사: 웹은 클립보드에 그림을 한 장만 넣을 수 있고, 한글은 HTML 속 사진을 받지 않음.
+    // 그래서 사진을 임시 폴더에 파일로 저장하고 '파일 복사'처럼 클립보드에 넣는다 (한글·카톡·워드·탐색기에 모두 붙음).
+    void CopyImages(string data)
+    {
+        try
+        {
+            string root = Path.Combine(Path.GetTempPath(), "CloudMemoCopy");
+            Directory.CreateDirectory(root);
+            foreach (string old in Directory.GetDirectories(root))   // 하루 지난 복사본 정리
+                try { if (Directory.GetCreationTime(old) < DateTime.Now.AddDays(-1)) Directory.Delete(old, true); } catch { }
+            string dir = Path.Combine(root, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+            Directory.CreateDirectory(dir);
+            var files = new System.Collections.Specialized.StringCollection();
+            int n = 0;
+            foreach (string url in data.Split('\n'))
+            {
+                Match mm = Regex.Match(url.Trim(), @"^data:image/(png|jpeg|jpg|gif|bmp);base64,(.+)$", RegexOptions.Singleline);
+                if (!mm.Success) continue;
+                string ext = mm.Groups[1].Value == "jpeg" ? "jpg" : mm.Groups[1].Value;
+                n++;
+                string f = Path.Combine(dir, "사진" + n.ToString("00") + "." + ext);
+                File.WriteAllBytes(f, Convert.FromBase64String(mm.Groups[2].Value));
+                files.Add(f);
+            }
+            if (files.Count == 0) { Notify("copied:0"); return; }
+            var obj = new DataObject();
+            obj.SetFileDropList(files);
+            obj.SetData("Preferred DropEffect", new MemoryStream(new byte[] { 1, 0, 0, 0 }));   // 복사(잘라내기 아님)
+            for (int i = 0; ; i++)
+            {
+                try { Clipboard.SetDataObject(obj, true); break; }
+                catch (ExternalException) { if (i >= 5) throw; Thread.Sleep(100); }
+            }
+            Notify("copied:" + files.Count);
+        }
+        catch (Exception ex) { Program.LogError(ex); Notify("copied:0"); }
+    }
+    void Notify(string msg) { try { if (web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString(msg); } catch { } }
 
     // 메모 속 file:/// 링크 → 기본 프로그램(한글, 엑셀…)으로 열기. 실행 파일은 열지 않는다.
     static readonly string[] Blocked = { ".exe", ".bat", ".cmd", ".com", ".scr", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".lnk", ".reg", ".hta", ".cpl", ".jar", ".pif" };

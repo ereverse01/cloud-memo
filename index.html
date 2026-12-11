@@ -2381,8 +2381,15 @@ async function imgToPng(src) {
 }
 // 여러 장 고른 사진: 클립보드는 그림을 한 장만 담을 수 있어서, 사진 여러 장이 든 HTML로만 넣음
 // (그림도 같이 넣으면 한글 등이 그림 쪽을 골라 첫 장만 붙음)
+let hostCopyImgs = false;   // PC 프로그램이 사진 여러 장을 파일로 복사해 줄 수 있음 (한글에는 이 방법만 됨)
 function copySelImgs(imgs, cut) {
   const srcs = imgs.map(im => IMG.get(im.getAttribute('src')) || im.getAttribute('src') || '');
+  const host = window.chrome && window.chrome.webview;
+  if (host && hostCopyImgs) {
+    host.postMessage('copyimgs:' + srcs.filter(s => /^data:image\/(png|jpe?g|gif|bmp);base64,/.test(s)).join('\n'));
+    if (cut) removeSelImgs(imgs);
+    return;
+  }
   const html = srcs.map(s => `<p><img src="${s}" alt=""></p>`).join('');
   const item = { 'text/html': new Blob([html], { type: 'text/html' }) };
   if (!navigator.clipboard || !window.ClipboardItem) { toast('이 브라우저에서는 여러 장 복사가 안 돼요'); return; }
@@ -2851,6 +2858,11 @@ if (host) {
       const on = e.data === 'pin:1';
       $('#btnPin').classList.toggle('on', on);
       $('#btnPin').title = on ? '항상 위에 표시 중 — 누르면 해제 (Ctrl+Alt+T)' : '항상 위에 표시 (Ctrl+Alt+T)';
+    }
+    else if (e.data === 'caps:copyimgs') hostCopyImgs = true;
+    else if (typeof e.data === 'string' && e.data.startsWith('copied:')) {
+      const k = +e.data.slice(7);
+      toast(k ? `사진 ${k}장을 복사했어요 — 한글·카톡·워드에 붙여넣기 하세요` : '사진을 복사하지 못했어요');
     }
   });
   host.postMessage('ready');
