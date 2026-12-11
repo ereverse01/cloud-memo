@@ -1754,14 +1754,14 @@ function colorPicker(anchor) {
 
 /* ---------- 이미지 ---------- */
 const fileToDataURL = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
-// 휴대폰 사진은 긴 쪽 2048px까지 고품질로 줄임. 이미 작은 PNG·JPEG(화면 캡처 등)는 원본 그대로 넣어 글자가 뭉개지지 않게 함
-async function shrinkImage(file, max = 2048) {
+// 휴대폰 사진은 긴 쪽 2560px까지 고품질로 줄임. 이미 작은 PNG·JPEG(화면 캡처 등)는 원본 그대로 넣어 글자가 뭉개지지 않게 함
+async function shrinkImage(file, max = 2560) {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
     const w = img.naturalWidth, h = img.naturalHeight;
-    if (Math.max(w, h) <= max && /^image\/(png|jpeg|gif|webp)$/.test(file.type) && file.size <= 1500000) return await fileToDataURL(file);
+    if (Math.max(w, h) <= max && /^image\/(png|jpeg|gif|webp)$/.test(file.type) && file.size <= 2000000) return await fileToDataURL(file);
     const s = Math.min(1, max / Math.max(w, h));
     const cw = Math.max(1, Math.round(w * s)), ch = Math.max(1, Math.round(h * s));
     // 한 번에 크게 줄이면 계단 현상이 생기므로 반씩 단계적으로 줄임
@@ -1775,7 +1775,7 @@ async function shrinkImage(file, max = 2048) {
     const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(src, 0, 0, cw, ch);
-    return c.toDataURL('image/jpeg', 0.9);
+    return c.toDataURL('image/jpeg', 0.92);
   } finally { URL.revokeObjectURL(url) }
 }
 async function insertImages(files) {
@@ -2147,8 +2147,10 @@ editor.addEventListener('mousedown', e => {
   if (sum && e.clientX - sum.parentElement.getBoundingClientRect().left < 22) e.preventDefault();
 });
 // 네모를 누르면 체크 표시만 켜고 끔 (줄은 지우거나 옮기지 않음)
+let imgAnchor = null, prevSel = [];
 editor.addEventListener('click', e => {
-  $$('img.sel', editor).forEach(i => i.classList.remove('sel'));
+  prevSel = $$('img.sel', editor);
+  prevSel.forEach(i => i.classList.remove('sel'));
   const li = e.target.closest('ul.todo > li');
   if (li && e.target === li && e.clientX - li.getBoundingClientRect().left < 24) {
     li.toggleAttribute('data-checked'); markChanged(); return;
@@ -2169,8 +2171,20 @@ editor.addEventListener('click', e => {
     window.open(a.href, '_blank', 'noopener'); return;
   }
   if (e.target.tagName === 'IMG') {
-    e.target.classList.add('sel');
-    const r = document.createRange(); r.selectNode(e.target); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    const im = e.target, all = $$('img', editor);
+    // Ctrl(⌘)+클릭: 하나씩 더하거나 빼기 · Shift+클릭: 마지막으로 고른 사진부터 여기까지 모두
+    if ((e.ctrlKey || e.metaKey) && prevSel.length) {
+      const on = prevSel.filter(x => x !== im); if (on.length === prevSel.length) on.push(im);
+      on.forEach(x => x.classList.add('sel')); if (on.includes(im)) imgAnchor = im;
+    } else if (e.shiftKey && imgAnchor && all.includes(imgAnchor)) {
+      const a = all.indexOf(imgAnchor), b = all.indexOf(im);
+      all.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => x.classList.add('sel'));
+    } else { im.classList.add('sel'); imgAnchor = im; }
+    const sel = $$('img.sel', editor), s = getSelection(); s.removeAllRanges();
+    const r = document.createRange();
+    if (sel.length === 1) r.selectNode(sel[0]); else { r.setStartAfter(im); r.collapse(true); }
+    s.addRange(r);
+    if (sel.length > 1) toast(`사진 ${sel.length}장 골랐어요 — Ctrl+C 복사 · Delete 지우기`);
   }
 });
 $('#below').addEventListener('click', () => {
@@ -2281,6 +2295,28 @@ async function imgToPng(src) {
   c.getContext('2d').drawImage(img, 0, 0);
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('png')), 'image/png'));
 }
+// 여러 장 고른 사진: 클립보드는 그림을 한 장만 담을 수 있어서, 사진 여러 장이 든 HTML로 넣고 첫 장은 그림으로도 넣음
+function copySelImgs(imgs, cut) {
+  const srcs = imgs.map(im => IMG.get(im.getAttribute('src')) || im.getAttribute('src') || '');
+  const html = srcs.map(s => `<p><img src="${s}" alt=""></p>`).join('');
+  const item = { 'text/html': new Blob([html], { type: 'text/html' }) };
+  if (/^(data:image\/|blob:)/.test(srcs[0])) item['image/png'] = imgToPng(srcs[0]);
+  if (!navigator.clipboard || !window.ClipboardItem) { toast('이 브라우저에서는 여러 장 복사가 안 돼요'); return; }
+  navigator.clipboard.write([new ClipboardItem(item)])
+    .then(() => toast(`사진 ${imgs.length}장을 ${cut ? '잘라냈어요' : '복사했어요'} — 한글·워드·메모장에 붙여넣기 (카톡은 한 장씩)`))
+    .catch(() => toast('사진을 복사하지 못했어요'));
+  if (cut) removeSelImgs(imgs);
+}
+function removeSelImgs(imgs) {
+  imgs.forEach(im => { const p = im.parentElement; im.remove(); if (p && p !== editor && p.tagName === 'P' && !p.textContent && !p.querySelector('img')) p.innerHTML = '<br>'; });
+  imgAnchor = null; ensureTrailingP(); markChanged();
+}
+editor.addEventListener('keydown', e => {
+  const sel = $$('img.sel', editor); if (sel.length < 2) { if (sel.length && !['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) && !((e.ctrlKey || e.metaKey) && /^[cx]$/i.test(e.key))) sel.forEach(x => x.classList.remove('sel')); return; }
+  if ((e.ctrlKey || e.metaKey) && /^[cx]$/i.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); copySelImgs(sel, e.key.toLowerCase() === 'x'); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopImmediatePropagation(); removeSelImgs(sel); return; }
+  if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) sel.forEach(x => x.classList.remove('sel'));
+}, true);
 function copyImgs(e) {
   const s = getSelection(); if (!s.rangeCount || s.isCollapsed || !e.clipboardData) return;
   const frag = s.getRangeAt(0).cloneContents();
