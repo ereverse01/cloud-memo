@@ -644,12 +644,13 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('cmemo-db', 2);
+      const r = indexedDB.open('cmemo-db', 3);
       r.onupgradeneeded = () => {
         const d = r.result, has = s => d.objectStoreNames.contains(s);
         if (!has('notes')) d.createObjectStore('notes', { keyPath: 'id' });
         if (!has('kv')) d.createObjectStore('kv');
         if (!has('vers')) d.createObjectStore('vers', { keyPath: 'k' });   // 이전 버전 (이 기기에만)
+        if (!has('imgs')) d.createObjectStore('imgs');   // 서버에 이미 올라가 있는 사진 번호(해시) 목록
       };
       r.onsuccess = () => { this.db = r.result; res(); };
       r.onerror = () => rej(r.error);
@@ -674,6 +675,9 @@ const DB = {
   verPut(v) { return this.tx('vers', 'readwrite', st => { st.put(v) }) },
   verDel(keys) { return this.tx('vers', 'readwrite', st => { keys.forEach(k => st.delete(k)) }) },
   verClear() { return this.tx('vers', 'readwrite', st => { st.clear() }) },
+  imgKeys() { return this.tx('imgs', 'readonly', st => st.getAllKeys()).then(r => r || []) },
+  imgPut(h) { return this.tx('imgs', 'readwrite', st => { st.put(1, h) }) },
+  imgClear() { return this.tx('imgs', 'readwrite', st => { st.clear() }) },
 };
 
 /* ---------- 상태 ---------- */
@@ -749,7 +753,8 @@ function newNote(parentId = '', extra = {}) {
 
 /* ---------- 동기화 (Firebase) ---------- */
 // 저장 구조: users/{uid}/notes/{페이지 id} = 페이지 한 장 (ts = 서버 시각)
-//            내용이 700KB 넘으면(사진 많은 페이지) users/{uid}/parts/{id}.{pv}.{i} 여러 장에 나눠 담고 notes 에는 pv(판 번호)·pk(조각 수)
+//            사진은 따로 parts/img.{번호}.{i} 에 한 번만 올리고 본문에는 번호만 담은 작은 그림 주소만 (아래 '사진 따로 저장')
+//            내용이 700KB 넘으면(예전 방식 사진 페이지 등) users/{uid}/parts/{id}.{pv}.{i} 여러 장에 나눠 담고 notes 에는 pv(판 번호)·pk(조각 수)
 const CL = { db: null, auth: null, unsub: null, chain: Promise.resolve(), first: false };
 function cloudInit() {
   if (!FIREBASE_CONFIG || !window.FB) return false;
@@ -776,6 +781,73 @@ function splitParts(str, size = 200000) {   // 20만 글자 = 한글이어도 60
   return out;
 }
 const timeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(msg), { name: 'AbortError' })), ms))]);
+
+/* ---------- 사진 따로 저장 ----------
+   페이지 본문에는 사진 대신 작은 그림 주소 data:image/svg+xml;cmimg={번호}.{조각 수},… 만 넣고, 사진은 users/{uid}/parts/img.{번호}.{i} 에 한 번만 올림.
+   → 글자만 고치면 글자만 오가고, 이미 받은 사진은 다시 받지 않음. 이 기기 안에서는 예전처럼 본문에 사진이 그대로 들어 있음.
+   (번호를 data:image 주소에 담는 까닭: 새로고침 안 한 예전 버전 창이 이 페이지를 저장해도 사진 번호가 지워지지 않게) */
+const IMG_UP = new Set();          // 서버에 이미 있는 사진 번호
+const IMG_BY_H = new Map();        // 번호 → data: 주소 (이번 실행 동안 기억)
+const H_BY_IMG = new Map();        // data: 주소 → 번호
+let imgCloudOff = false;           // 보안 규칙이 막으면 예전처럼 본문에 넣음
+const IMG_CHUNK = 800000;          // 문서 한 장 한도 1MB 아래로
+function imgHash(d) {
+  let h = H_BY_IMG.get(d); if (h) return h;
+  let a = 0xdeadbeef ^ d.length, b = 0x41c6ce57 ^ d.length, c = 0x9e3779b9, e = 0x85ebca6b;
+  for (let i = 0; i < d.length; i++) {
+    const k = d.charCodeAt(i);
+    a = Math.imul(a ^ k, 2654435761); b = Math.imul(b ^ k, 1597334677);
+    c = Math.imul(c ^ k, 2246822507); e = Math.imul(e ^ k, 3266489909);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  c = Math.imul(c ^ (c >>> 16), 2654435761) ^ Math.imul(e ^ (e >>> 13), 1597334677);
+  e = Math.imul(e ^ (e >>> 16), 2654435761) ^ Math.imul(c ^ (c >>> 13), 1597334677);
+  h = [a, b, c, e].map(x => (x >>> 0).toString(36).padStart(7, '0')).join('') + d.length.toString(36);
+  H_BY_IMG.set(d, h); IMG_BY_H.set(h, d);
+  return h;
+}
+const imgRef = (h, i) => FB.doc(CL.db, 'users', S.user.uid, 'parts', 'img.' + h + '.' + i);
+const IMG_SRC_RE = /src="(data:image\/[^"]+)"/g, CM_SRC_RE = /src="data:image\/svg\+xml;cmimg=([a-z0-9]+)\.(\d+),[^"]*"/g;
+const CM_PH = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80"><rect width="100%" height="100%" fill="#eee"/><text x="50%" y="55%" text-anchor="middle" font-size="15" fill="#888">사진을 아직 못 받았어요 · 새로고침해 주세요</text></svg>');
+const cmSrc = (h, k) => `data:image/svg+xml;cmimg=${h}.${k},${CM_PH}`;
+const isCm = d => d.startsWith('data:image/svg+xml;cmimg=');
+// 올리기 전: 본문의 사진을 번호로 바꾸고, 서버에 없는 사진은 먼저 올림
+async function packImgs(html) {
+  if (imgCloudOff || html.indexOf('src="data:image/') < 0) return html;
+  const map = new Map();
+  for (const m of html.matchAll(IMG_SRC_RE)) {
+    const d = m[1]; if (map.has(d) || isCm(d)) continue;
+    const h = imgHash(d), k = Math.ceil(d.length / IMG_CHUNK);
+    if (!IMG_UP.has(h)) {
+      const b = FB.writeBatch(CL.db);
+      for (let i = 0; i < k; i++) b.set(imgRef(h, i), { c: d.slice(i * IMG_CHUNK, (i + 1) * IMG_CHUNK) });
+      try { await timeout(b.commit(), 60000, '사진 올리기가 너무 늦어요'); }
+      catch (e) { if (e.code === 'permission-denied') { imgCloudOff = true; console.warn('사진 따로 올리기가 막혀 본문에 넣어요', e); return html; } throw e; }
+      IMG_UP.add(h); DB.imgPut(h);
+    }
+    map.set(d, cmSrc(h, k));
+  }
+  return html.replace(IMG_SRC_RE, (all, d) => map.has(d) ? `src="${map.get(d)}"` : all);
+}
+// 받은 뒤: 번호를 사진으로 되돌림 (이 기기에 있으면 그대로, 없으면 서버에서 받음)
+let imgScanned = false;
+function scanLocalImgs(notes) { for (const n of notes) if (n && n.content && n.content.indexOf('data:image/') >= 0) for (const m of n.content.matchAll(IMG_SRC_RE)) if (!isCm(m[1])) imgHash(m[1]); }
+async function unpackImgs(html, id) {
+  if (html.indexOf(';cmimg=') < 0) return html;
+  const need = new Map();
+  for (const m of html.matchAll(CM_SRC_RE)) need.set(m[1], +m[2]);
+  let miss = [...need.keys()].filter(h => !IMG_BY_H.has(h));
+  if (miss.length) { scanLocalImgs([get(id)]); miss = miss.filter(h => !IMG_BY_H.has(h)); }
+  if (miss.length && !imgScanned) { imgScanned = true; scanLocalImgs(S.notes.values()); miss = miss.filter(h => !IMG_BY_H.has(h)); }
+  await Promise.all(miss.map(async h => {
+    const docs = await Promise.all(Array.from({ length: need.get(h) }, (_, i) => FB.getDoc(imgRef(h, i))));
+    if (docs.some(d => !d.exists())) return;   // 서버에 없음 → 번호 그림을 그대로 둠 (나중에 다시 시도)
+    const d = docs.map(x => x.data().c || '').join('');
+    IMG_BY_H.set(h, d); H_BY_IMG.set(d, h); IMG_UP.add(h); DB.imgPut(h);
+  }));
+  return html.replace(CM_SRC_RE, (all, h) => IMG_BY_H.has(h) ? `src="${IMG_BY_H.get(h)}"` : all);
+}
 
 // 입력하는 동안에는 큰 저장·동기화 작업을 미뤄서 글자가 늦게 찍히지 않게 함
 const typingNow = () => Date.now() - (S.lastInput || 0) < 1800;
@@ -805,6 +877,8 @@ async function sync(force) {
 }
 async function pushNote(n) {
   const w = wire(n), uid = S.user.uid;
+  w.content = await packImgs(w.content);
+  if (!S.user || S.user.uid !== uid) return;
   const meta = { parentId: w.parentId, title: w.title, icon: w.icon, created: w.created, updated: w.updated, order: w.order, pinned: w.pinned, deleted: w.deleted, ts: FB.serverTimestamp() };
   const b = FB.writeBatch(CL.db);
   let pv = 0, pk = 0;
@@ -846,6 +920,7 @@ async function applyCloud(list) {
     if (l && r.updated <= l.updated) { out.push({ id: r.id, updated: r.updated }); continue; }
     let content = r.content || '';
     if (r.pk) { content = await loadParts(r.id, r.pv, r.pk); if (content == null) continue; }
+    content = await unpackImgs(content, r.id);
     const n = wire(Object.assign({}, r, { content }));
     out.push(Object.assign(n, { _pv: r.pv || 0, _pk: r.pk || 0 }));
   }
@@ -872,7 +947,11 @@ function startListen() {
       S.lastSync = Date.now();
       if (!S.syncing) setStatus(anyDirty() ? 'pending' : 'ok');
       if (!CL.first) { CL.first = true; afterFirstSync(); }
-    }).catch(e => { console.warn('받기 오류', e); setStatus('error', cloudMsg(e)); });
+    }).catch(e => {
+      console.warn('받기 오류', e); setStatus(navigator.onLine ? 'error' : 'offline', cloudMsg(e));
+      // 사진을 받다 끊기면 잠시 뒤 다시 듣기 (마지막으로 받은 시각부터 다시 읽음)
+      setTimeout(() => { if (S.user && S.user.uid === uid) startListen(); }, 10000);
+    });
   }, err => {
     console.warn('실시간 받기 끊김', err);
     setStatus(navigator.onLine ? 'error' : 'offline', cloudMsg(err));
@@ -906,7 +985,7 @@ async function onUser(u) {
   const owner = (await DB.get('owner')) || '';
   if (owner && owner !== u.uid) {
     // 이 기기에 다른 계정의 메모가 남아 있으면 비우고 새 계정 것을 받음
-    S.notes.clear(); await DB.clearNotes(); await DB.verClear(); verPrev.clear(); verT.clear(); S.since = 0; DB.set('since', 0); S.cur = null; renderSide(); showEmpty('메모를 불러오는 중…');
+    S.notes.clear(); await DB.clearNotes(); await DB.verClear(); await DB.imgClear(); IMG_UP.clear(); verPrev.clear(); verT.clear(); S.since = 0; DB.set('since', 0); S.cur = null; renderSide(); showEmpty('메모를 불러오는 중…');
   } else if (!owner) {
     for (const n of [...S.notes.values()]) {   // 로그인 전 이 기기에서 쓴 메모 올리기 (손대지 않은 '시작하기'는 빼고)
       if (n.title === '시작하기' && n.content === WELCOME) { S.notes.delete(n.id); DB.del(n.id); if (S.cur === n) S.cur = null; continue; }
@@ -2295,12 +2374,12 @@ async function imgToPng(src) {
   c.getContext('2d').drawImage(img, 0, 0);
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('png')), 'image/png'));
 }
-// 여러 장 고른 사진: 클립보드는 그림을 한 장만 담을 수 있어서, 사진 여러 장이 든 HTML로 넣고 첫 장은 그림으로도 넣음
+// 여러 장 고른 사진: 클립보드는 그림을 한 장만 담을 수 있어서, 사진 여러 장이 든 HTML로만 넣음
+// (그림도 같이 넣으면 한글 등이 그림 쪽을 골라 첫 장만 붙음)
 function copySelImgs(imgs, cut) {
   const srcs = imgs.map(im => IMG.get(im.getAttribute('src')) || im.getAttribute('src') || '');
   const html = srcs.map(s => `<p><img src="${s}" alt=""></p>`).join('');
   const item = { 'text/html': new Blob([html], { type: 'text/html' }) };
-  if (/^(data:image\/|blob:)/.test(srcs[0])) item['image/png'] = imgToPng(srcs[0]);
   if (!navigator.clipboard || !window.ClipboardItem) { toast('이 브라우저에서는 여러 장 복사가 안 돼요'); return; }
   navigator.clipboard.write([new ClipboardItem(item)])
     .then(() => toast(`사진 ${imgs.length}장을 ${cut ? '잘라냈어요' : '복사했어요'} — 한글·워드·메모장에 붙여넣기 (카톡은 한 장씩)`))
@@ -2920,7 +2999,7 @@ function afterFirstSync(force) {
 async function init() {
   applyTheme(); applySideW();
   document.body.classList.toggle('side-closed', !!cfg.sideClosed);
-  try { await DB.open(); (await DB.all()).forEach(n => S.notes.set(n.id, n)); S.since = Number(await DB.get('since')) || 0; }
+  try { await DB.open(); (await DB.all()).forEach(n => S.notes.set(n.id, n)); (await DB.imgKeys()).forEach(h => IMG_UP.add(h)); S.since = Number(await DB.get('since')) || 0; }
   catch (e) { toast('이 브라우저에서는 기기 저장이 안 돼요 (시크릿 모드?)'); }
   renderSide();
   const params = new URLSearchParams(location.search);
