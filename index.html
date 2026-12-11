@@ -108,6 +108,10 @@ body.resizing #side{transition:none}
 .cs{color:var(--faint);padding:0 1px}
 #status{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:4px 8px;border-radius:6px;white-space:nowrap;flex-shrink:0}
 #status:hover{background:var(--hover)}
+#btnQna{display:flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:999px;background:#fff1d6;color:#9a5b00;border:1px solid #f2c46b;font-size:13px;font-weight:700;white-space:nowrap;flex-shrink:0}
+#btnQna:hover{background:#ffe6b3}
+#btnQna[hidden]{display:none}
+@media (max-width:600px){#btnQna{padding:0 8px}#btnQna .w{display:none}}
 #status .dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex-shrink:0}
 #status[data-s="ok"] .dot{background:var(--ok)}
 #status[data-s="syncing"] .dot,#status[data-s="pending"] .dot{background:var(--accent);animation:pulse 1s infinite alternate}
@@ -557,6 +561,7 @@ body{font-family:"Gowun Dodum","Jua","Segoe UI","Malgun Gothic","Apple SD Gothic
     <header id="topbar">
       <button class="ibtn" id="sideOpen" title="페이지 목록"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
       <nav id="crumbs"></nav>
+      <button id="btnQna" hidden title="영어 멘토링 학생 질문 — 눌러서 답하러 가기">🙋 <span></span></button>
       <button id="status" data-s="local" title="동기화 상태"><span class="dot"></span><span class="txt">이 기기에만 저장</span></button>
       <button class="ibtn" id="btnNewWin" title="이 페이지를 새 창으로 (Ctrl+Shift+N)" hidden>🗗</button>
       <button class="ibtn" id="btnPin" title="항상 위에 표시 (Ctrl+Alt+T)" hidden>📌</button>
@@ -2719,6 +2724,12 @@ function openSettings() {
       <div class="field">기본 글꼴 (모든 페이지)<div class="seg" id="sFont">${FONTS.slice(0, 10).map(([l, f]) => `<button data-v="${f}" class="${(cfg.font || '') === f ? 'on' : ''}" style="font-family:${f ? `'${f}'` : 'inherit'}">${l}</button>`).join('')}</div></div>
       <div class="field">글자 크기<div class="seg" id="sFs">${[[15, '작게'], [16, '보통'], [18, '크게'], [20, '아주 크게']].map(([v, l]) => `<button data-v="${v}" class="${cfg.fs === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     </div>
+    <div class="set-sec"><h4>🙋 영어 멘토링 학생 질문</h4>
+      <div class="field">선생님 화면 암호<input id="sQpw" type="password" autocomplete="off" placeholder="${QNA.pw() ? '저장됨 · 바꾸려면 새로 입력' : '영어 멘토링 선생님 화면 암호'}"></div>
+      <div class="btns"><button class="btn primary" id="sQsave">저장하고 확인</button>${QNA.pw() ? '<button class="btn" id="sQoff">끄기</button>' : ''}</div>
+      <p id="sQmsg">${QNA.pw() ? (QNA.n == null ? '확인하는 중…' : `답변을 기다리는 질문 ${QNA.n}개`) : '암호를 넣으면 메모장을 열 때마다 답변을 기다리는 학생 질문 수를 위에 보여 줘요.'}</p>
+      <p>암호는 이 기기에만 저장돼요(다른 기기와 동기화하지 않음). 기기마다 한 번씩 넣어 주세요.</p>
+    </div>
     <div class="set-sec"><h4>📲 앱으로 설치</h4>
       ${standalone ? '<p>지금 앱으로 실행 중이에요 ✅</p>' : ''}
       ${S.installEvt ? '<div class="btns"><button class="btn primary" id="sInstall">이 기기에 앱으로 설치</button></div>' : ''}
@@ -2738,6 +2749,13 @@ function openSettings() {
   $('#sFs', back).onclick = e => { const b = e.target.closest('button'); if (!b) return; cfg.fs = +b.dataset.v; saveCfg(); applyTheme(); $$('button', e.currentTarget).forEach(x => x.classList.toggle('on', x === b)); };
   $('#sInstall', back) && ($('#sInstall', back).onclick = installApp);
   $('#sExport', back).onclick = exportBackup;
+  $('#sQsave', back).onclick = async () => {
+    const v = $('#sQpw', back).value.trim(); if (!v && !QNA.pw()) return;
+    const msg = $('#sQmsg', back); msg.textContent = '확인하는 중…';
+    const r = await QNA.check(v || QNA.pw(), true);
+    msg.textContent = r === 'pw' ? '암호가 달라요' : r === 'err' ? '연결하지 못했어요. 인터넷을 확인해 주세요' : `저장했어요 · 답변을 기다리는 질문 ${r}개`;
+  };
+  $('#sQoff', back) && ($('#sQoff', back).onclick = () => { QNA.off(); closeModal(); toast('학생 질문 표시를 껐어요'); });
   $('#sImport', back).onclick = () => $('#fileImport').click();
 }
 function askLogin() {
@@ -3026,7 +3044,45 @@ async function init() {
     });
   }
 }
+/* ---------- 영어 멘토링 학생 질문 수 ---------- */
+// 영어 멘토링 앱의 선생님 목록(action:list)을 불러와 답변이 없는 질문 수를 위 막대에 표시. 암호는 이 기기 localStorage에만
+const QNA = {
+  URL: 'https://script.google.com/macros/s/AKfycbzeHKNek5s__wQ-b1LSt_99WX1j0JB75xesQNg52P5Ib-udDH3xOGGW72msUCLbEULP-Q/exec',
+  TEACHER: 'https://ereverse01.github.io/english-mentoring/#teacher',
+  KEY: 'cmemo.qnaPw', n: null, last: 0, busy: false,
+  pw() { try { return localStorage.getItem(this.KEY) || ''; } catch (e) { return ''; } },
+  off() { try { localStorage.removeItem(this.KEY); } catch (e) {} this.n = null; this.show(); },
+  // 돌려줌: 질문 수(숫자) · 'pw'(암호 틀림) · 'err'(연결 실패)
+  async check(pw = this.pw(), save = false) {
+    if (!pw || this.busy) return 'err';
+    this.busy = true;
+    try {
+      const r = await (await fetch(this.URL, { method: 'POST', body: JSON.stringify({ action: 'list', pw }) })).json();
+      if (!r.ok) { if (r.error === 'pw') { if (!save) this.off(); return 'pw'; } return 'err'; }
+      if (save) try { localStorage.setItem(this.KEY, pw); } catch (e) {}
+      const n = (r.qna || []).filter(q => !q.a).length, before = this.n;
+      this.n = n; this.last = Date.now(); this.show();
+      if (n > 0 && (before == null || n > before)) toast(`🙋 학생 질문 ${n}개가 답변을 기다려요`, '답하러 가기', () => QNA.open());
+      return n;
+    } catch (e) { return 'err'; }
+    finally { this.busy = false; }
+  },
+  show() {
+    const b = $('#btnQna'); if (!b) return;
+    b.hidden = !(this.pw() && this.n > 0);
+    $('span', b).innerHTML = `<span class="w">학생 질문 </span>${this.n}<span class="w">개</span>`;
+  },
+  open() { window.open(this.TEACHER, '_blank'); },
+  start() {
+    $('#btnQna').onclick = () => this.open();
+    if (this.pw()) this.check();
+    // 창으로 돌아올 때(1분에 한 번까지) · 켜 둔 동안 5분마다 다시 확인 (암호를 나중에 넣어도 동작)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.pw() && Date.now() - this.last > 60000) this.check(); });
+    setInterval(() => { if (!document.hidden && this.pw()) this.check(); }, 5 * 60 * 1000);
+  },
+};
 init();
+QNA.start();
 </script>
 </body>
 </html>
