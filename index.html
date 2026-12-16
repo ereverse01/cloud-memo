@@ -2005,7 +2005,11 @@ function dropEmptyTodo() {
   if (!list.matches('ul.todo') || list.parentElement.tagName === 'LI' || !isBlankLi(li) || li.querySelector(':scope > ul, :scope > ol')) return;
   exitList(li);
 }
-editor.addEventListener('compositionend', () => setTimeout(() => { if (!S.composing) dropEmptyTodo(); }));
+// 조합이 끝난 그 줄만 검사. "/할일" 조합을 끝내며 막 만든 빈 할 일 줄은 지우면 안 됨
+editor.addEventListener('compositionend', () => {
+  const li = closestIn('li'); if (!li) return;
+  setTimeout(() => { if (!S.composing && closestIn('li') === li) dropEmptyTodo(); });
+});
 editor.addEventListener('beforeinput', e => {
   if (e.inputType !== 'insertParagraph') return;
   // 빈 글머리표 줄에서 Enter → 한 칸 밖으로, 맨 바깥이면 보통 줄로
