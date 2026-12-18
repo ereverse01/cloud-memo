@@ -174,7 +174,7 @@ body.tb-off #toolbar{display:none}
 #editor ul,#editor ol{padding-left:1.6em;margin:2px 0}
 #editor li{margin:2px 0;padding-left:2px;min-height:1.7em}  /* 빈 줄의 네모가 다음 줄 글자를 덮지 않게 */
 #editor ul.todo{list-style:none;padding-left:.15em}
-#editor ul.todo>li{position:relative;padding-left:28px}
+#editor ul.todo>li{position:relative;padding-left:40px}
 #editor ul.todo>li::before{content:"";position:absolute;left:0;top:calc(.85em - 8px);width:17px;height:17px;border:1.6px solid var(--muted);border-radius:4px;cursor:pointer;background:var(--bg)}
 #editor ul.todo>li[data-checked]::before{background:var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/13px no-repeat;border-color:var(--accent)}
 #editor ul.todo>li[data-checked]{color:var(--faint);text-decoration:line-through}
@@ -552,6 +552,7 @@ body{font-family:"Gowun Dodum","Jua","Segoe UI","Malgun Gothic","Apple SD Gothic
     <div id="sideResize" title="끌어서 폭 조절 · 두 번 클릭하면 원래대로"></div>
     <div class="side-foot">
       <button class="sbtn" id="btnInstall" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg>앱으로 설치하기</button>
+      <button class="sbtn" id="btnDone"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7"/><path d="M6.8 10.2l2.2 2.2 4.2-4.6"/></svg>지운 할 일</button>
       <button class="sbtn" id="btnTrash"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/></svg>휴지통</button>
       <button class="sbtn" id="btnSettings"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>설정 · 동기화</button>
     </div>
@@ -2227,21 +2228,28 @@ function exitAfter(el) {
   if (!p || p.tagName !== 'P' || p.textContent !== '') { p = document.createElement('p'); p.innerHTML = '<br>'; el.after(p); }
   placeCaret(p, false); markChanged();
 }
+// 네모 위를 눌렀는지 (네모와 글자 사이 빈칸은 글자 고르기에 씀)
+function onTodoBox(e) {
+  const li = e.target.closest('ul.todo > li');
+  return li && e.target === li && e.clientX - li.getBoundingClientRect().left < 21 ? li : null;
+}
+let boxDown = null;
 // 체크박스 · 링크 · 토글 · 이미지 클릭
 editor.addEventListener('mousedown', e => {
-  const li = e.target.closest('ul.todo > li');
-  if (li && e.target === li && e.clientX - li.getBoundingClientRect().left < 24) e.preventDefault();
+  boxDown = onTodoBox(e);
+  if (boxDown) e.preventDefault();
   const sum = e.target.closest('summary');
   if (sum && e.clientX - sum.parentElement.getBoundingClientRect().left < 22) e.preventDefault();
 });
-// 네모를 누르면 체크 표시만 켜고 끔 (줄은 지우거나 옮기지 않음)
+// 네모를 처음 누르면 체크, 체크된 네모를 다시 누르면 줄을 지우고 ‘지운 할 일’에 담음
 let imgAnchor = null, prevSel = [];
 editor.addEventListener('click', e => {
   prevSel = $$('img.sel', editor);
   prevSel.forEach(i => i.classList.remove('sel'));
-  const li = e.target.closest('ul.todo > li');
-  if (li && e.target === li && e.clientX - li.getBoundingClientRect().left < 24) {
-    li.toggleAttribute('data-checked'); markChanged(); return;
+  const li = onTodoBox(e);
+  if (li && li === boxDown) {
+    if (li.hasAttribute('data-checked')) removeDone(li); else { li.setAttribute('data-checked', ''); markChanged(); }
+    return;
   }
   const sum = e.target.closest('summary');
   if (sum) {
@@ -2678,6 +2686,72 @@ function purge(n) {
   renderSide();
 }
 
+/* ---------- 지운 할 일 ---------- */
+// 지운 줄 하나를 숨은 페이지 한 장(deleted: 3)으로 저장 → 목록·검색·휴지통에는 안 보이고 다른 기기에는 맞춰짐
+const doneList = () => [...S.notes.values()].filter(n => n.deleted === 3).sort((a, b) => b.created - a.created);
+function dropDone(x) { Object.assign(x, { deleted: 2, content: '', title: '' }); touch(x); }
+function removeDone(li) {
+  if (!S.cur) return;
+  const page = S.cur, list = li.parentElement, holder = list.parentElement, listNext = list.nextSibling, next = li.nextSibling;
+  const item = newNote(page.id, { deleted: 3, title: page.title || '', content: `<ul class="todo">${fullImgs(cleanHTML(li.outerHTML))}</ul>` });
+  li.remove();
+  if (!list.children.length) list.remove();
+  if (!editor.firstElementChild) editor.innerHTML = '<p><br></p>';
+  markChanged(); flushEditor();
+  toast('할 일을 지웠어요', '되돌리기', () => {
+    if (item.deleted !== 3) return;
+    // 그 자리가 아직 그대로면 제자리에, 아니면 페이지 끝에
+    if (S.cur === page && (list.isConnected || holder.isConnected)) {
+      if (!list.isConnected) holder.insertBefore(list, listNext && listNext.parentNode === holder ? listNext : null);
+      list.insertBefore(li, next && next.parentNode === list ? next : null);
+      dropDone(item); markChanged(); flushEditor();
+    } else restoreDone(item);
+  });
+}
+function restoreDone(item) {
+  const page = get(item.parentId);
+  if (!page || !alive(page)) { toast('원래 페이지가 지워졌어요 · 휴지통에서 페이지를 먼저 복원해 주세요'); return false; }
+  flushEditor();
+  const box = document.createElement('template'); box.innerHTML = page.content || '';
+  const old = document.createElement('template'); old.innerHTML = item.content || '';
+  const li = old.content.querySelector('li'); if (!li) return false;
+  li.removeAttribute('data-checked');
+  // 페이지의 마지막 할 일 목록에 이어 붙이고, 없으면 끝에 새 목록을 만듦
+  const lists = [...box.content.children].filter(x => x.matches('ul.todo'));
+  let list = lists[lists.length - 1];
+  if (!list) {
+    list = document.createElement('ul'); list.className = 'todo';
+    const last = box.content.lastElementChild;
+    if (last && last.matches('p') && !last.textContent && !last.querySelector('img')) last.before(list); else box.content.append(list);
+  }
+  list.append(li);
+  page.content = box.innerHTML; touch(page); dropDone(item);
+  if (S.cur === page) renderPage(true);
+  toast('되살렸어요');
+  return true;
+}
+function openDone() {
+  const draw = back => {
+    const list = doneList();
+    $('.modal-b', back).innerHTML = list.length ? list.map(n => {
+      const t = document.createElement('template'); t.innerHTML = n.content || '';
+      const text = t.content.textContent.trim() || (t.content.querySelector('img') ? '(사진)' : '(빈 줄)');
+      const page = get(n.parentId), when = new Date(n.created).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return `<div class="trow" data-id="${n.id}"><span class="tt">${esc(text)}<br><small>${esc((page && page.title) || n.title || '제목 없음')} · ${when}</small></span><button data-a="restore">되살리기</button><button data-a="purge">삭제</button></div>`;
+    }).join('') + '<div style="margin-top:12px;text-align:right"><button class="btn danger" data-a="empty">모두 비우기</button></div>'
+      : '<p style="color:var(--faint);font-size:14px">지운 할 일이 없어요.<br>체크한 네모를 한 번 더 누르면 여기에 담겨요.</p>';
+  };
+  const back = modal('지운 할 일', '<div class="modal-b"></div>');
+  draw(back);
+  back.addEventListener('click', e => {
+    const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+    const n = get(e.target.closest('[data-id]')?.dataset.id);
+    if (a === 'restore' && n) { restoreDone(n); draw(back); }
+    if (a === 'purge' && n && confirm('이 할 일을 영구히 지울까요? 되돌릴 수 없어요.')) { dropDone(n); draw(back); }
+    if (a === 'empty' && confirm('지운 할 일을 모두 영구히 지울까요? 되돌릴 수 없어요.')) { doneList().forEach(dropDone); draw(back); }
+  });
+}
+
 /* ---------- 이전 버전 창 ---------- */
 async function openVersions(n) {
   flushEditor();
@@ -2847,6 +2921,7 @@ async function installApp() { if (!S.installEvt) { openSettings(); return; } S.i
 $('#btnSearch').onclick = openSearch;
 $('#btnNew').onclick = $('#btnNew2').onclick = $('#emptyNew').onclick = () => createPage('');
 $('#btnTrash').onclick = openTrash;
+$('#btnDone').onclick = openDone;
 $('#btnSettings').onclick = openSettings;
 $('#status').onclick = () => (S.status === 'auth' ? askLogin() : openSettings());
 $('#btnInstall').onclick = installApp;
